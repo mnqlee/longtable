@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   // Which copy of the app this is. Shown at the foot of Our table, so a family can tell that an update arrived.
-  var APP_VERSION = "2026-12-25.4";
+  var APP_VERSION = "2026-12-25.7";
   function $(id) { return document.getElementById(id); }
   function el(tag, className, text) {
     var n = document.createElement(tag);
@@ -210,19 +210,18 @@
     LTApi.photoUrl(id).then(function (url) { img.src = url; }, function (e) {
       if (!img.parentNode) return;
       // The photo is safe on the server but did not reach this device. Say so in its place, and let one tap ask again.
-      // (A photo that is truly gone, or the sample, just leaves a plain plate so the table does not lose a seat.)
+      // (A photo that is truly gone, or the sample, is simply not shown. Nothing is drawn in its place.)
       var gone = !LTApi.live || (e && e.code === "not_found"), isPlate = /\bplate\b/.test(className || "");
-      if (gone && !isPlate) { img.hidden = true; return; }
-      var d = el(gone ? "div" : "button", (className ? className + " " : "") + (isPlate ? "plain" : "") + (gone ? "" : " unloaded"));
-      if (gone) { d.setAttribute("role", "img"); d.setAttribute("aria-label", alt); }
-      else { d.type = "button"; d.textContent = t("photo_unloaded"); d.setAttribute("aria-label", alt + ". " + t("photo_unloaded")); d.addEventListener("click", function () { render(true); }); }
+      if (gone) { img.hidden = true; return; }
+      var d = el("button", (className ? className + " " : "") + (isPlate ? "plain" : "") + " unloaded");
+      d.type = "button"; d.textContent = t("photo_unloaded"); d.setAttribute("aria-label", alt + ". " + t("photo_unloaded")); d.addEventListener("click", function () { render(true); });
       img.parentNode.replaceChild(d, img);
     });
     return img;
   }
   // A button that opens the phone's camera or photo library, with a round preview of what was chosen.
-  function photoPicker(key, addLabel, square) {
-    var box = el("div", "field"), input = el("input", "visually-hidden"), has = !!state.photos[key];
+  function photoPicker(key, addLabel, square, quiet) {
+    var box = el("div", "field" + (quiet ? " photorow" : "")), input = el("input", "visually-hidden"), has = !!state.photos[key];
     input.type = "file"; input.accept = "image/*"; input.id = "file-" + key; input.tabIndex = -1; input.setAttribute("aria-hidden", "true");
     input.addEventListener("change", function () {
       var file = input.files && input.files[0];
@@ -233,10 +232,10 @@
     });
     box.appendChild(input);
     if (has) {
-      var img = el("img", square ? "plate" : "drawing"); img.alt = t("plate_alt_mine"); img.src = "data:image/jpeg;base64," + state.photos[key];
+      var img = el("img", square ? (quiet ? "plate small" : "plate") : "drawing"); img.alt = t("plate_alt_mine"); img.src = "data:image/jpeg;base64," + state.photos[key];
       box.appendChild(img);
     }
-    var row = el("div", "row"), pick = button("pick-" + key, state.photoBusy[key] ? t("photo_working") : has ? t("plate_change") : addLabel, "btn", function () { input.click(); });
+    var row = el("div", "row"), pick = button("pick-" + key, state.photoBusy[key] ? t("photo_working") : has ? t("plate_change") : addLabel, quiet && !has ? "btn quiet" : "btn", function () { input.click(); });
     pick.disabled = !!state.photoBusy[key];
     row.appendChild(pick);
     if (has) row.appendChild(button("drop-" + key, t("plate_remove"), "link", function () { delete state.photos[key]; render(true); }));
@@ -313,7 +312,7 @@
       // another tab set or claimed a table while this page stood open: show that table, and write nothing over it
       if (state.errors[key] === "has_table") { delete state.errors[key]; state.loading = true; render(true); refresh(true); return; }
       // the key is never thrown away because of one answer from the server: the family decides
-      if (state.errors[key] === "no_table" && key !== "usekey") { delete state.errors[key]; state.lost = true; }
+      if (state.errors[key] === "no_table" && key !== "usekey") { delete state.errors[key]; state.lost = true; state.data = null; state.sig = ""; dropLast(); }
       state.scrollError = true;
       render(true);
     });
@@ -344,7 +343,9 @@
     }, function (e) {
       syncing = false;
       if (mine < applied) return;
-      if (e && e.code === "no_table") { state.lost = true; state.loading = false; render(true); return; }
+      // This device's key no longer opens the table (it was signed out, or the table is gone). What it last saw is another
+      // family's words too, so it is forgotten here. The key itself stays until the family decides.
+      if (e && e.code === "no_table") { state.lost = true; state.loading = false; state.data = null; state.sig = ""; dropLast(); render(true); return; }
       // One missed answer happens on any phone: a tunnel, a lift, the app coming back from the background. Ask once more
       // in a few seconds before telling the family anything. A page that has had no answer at all yet says so at once.
       misses += 1;
@@ -365,7 +366,7 @@
   function go(view) {
     // settings a family started to change and did not save are dropped when they leave, so the screen always starts from what is true
     if (state.view === "our-table" && view !== "our-table") { delete state.forms.table; delete local.drafts["t-name"]; saveLocal(); }
-    if (view !== "our-table") state.folds = {};
+    if (view !== "our-table") { state.folds = {}; state.keyShown = false; state.move = null; }
     state.view = view; state.notes = {};
     try { if (window.location.hash !== "#" + view) window.location.hash = view; } catch (e) { /* the view still changes */ }
     render(true);
@@ -390,7 +391,6 @@
     if (!w.lang) w.lang = ui();
     if (!w.measures) w.measures = /-US$/i.test(window.navigator.language || "") ? "us" : "metric";
     add(v, el("h2", null, t("welcome_title")), el("p", "quiet", t("welcome_lead")));
-    if (LTApi.live && state.joinCode && !state.joinFilled) { state.joinFilled = true; if (!local.drafts["w-invite"]) { local.drafts["w-invite"] = prettyCode(state.joinCode); saveLocal(); } }
     var invited = LTApi.live ? !!draft("w-invite") : !!state.joinCode;
     if (invited || state.notes.moved) { var note = el("p", "status", t(state.notes.moved ? "welcome_code_moved" : "welcome_invited")); note.id = "invitedNote"; note.setAttribute("role", "status"); v.appendChild(note); }
     var nameField = textField("w-name", t("welcome_name"), { max: 40, hint: t("welcome_name_hint"), invalid: !!bad && bad !== "adult_needed" && bad !== "bad_invite" });
@@ -418,6 +418,7 @@
         clearDrafts("w-"); delete state.notes.moved;
         // the table is set, but the invitation did not go through: say so where the invitation box is, with the code still in it
         if (missed) { local.drafts["j-code"] = prettyCode(code); state.errors.join = missed; state.scrollTo = "joinBlock"; }
+        else clearDrafts("j-");
         local.ui = Object.prototype.hasOwnProperty.call(STRINGS, w.lang) ? w.lang : local.ui; if (LTApi.live) local.keyAsk = 1; saveLocal();
         state.view = code ? "tables" : "tonight";
         try { window.history.replaceState(null, "", "#" + state.view); window.scrollTo(0, 0); } catch (e) { /* fine */ }
@@ -486,64 +487,44 @@
     var b = el("div", "said"), w = el("p", "words", words);
     w.dir = "auto";
     add(b, el("h4", null, title), w);
-    if (opts && opts.original && opts.original !== words) {
-      var o = el("p", "original");
-      add(o, el("b", null, t("in_their_words") + t("colon")), document.createTextNode(opts.original));
+    if (opts && opts.ate) {
+      var a = el("p", "ate"); a.dir = "auto";
+      add(a, el("b", null, t(opts.mine ? "ate_mine" : "ate_theirs") + t("colon")), document.createTextNode(opts.ate));
+      b.appendChild(a);
+    }
+    if (opts && opts.photo) b.appendChild(photoImg(opts.photo, t(opts.mine ? "plate_alt_mine" : "plate_alt_theirs"), "plate small"));
+    var ateWas = opts && opts.ateOriginal && opts.ateOriginal !== opts.ate ? opts.ateOriginal : "";
+    if (opts && ((opts.original && opts.original !== words) || ateWas)) {
+      var o = el("p", "original"), own = opts.original && opts.original !== words ? opts.original : "";
+      add(o, el("b", null, t("in_their_words") + t("colon")), document.createTextNode(own + (own && ateWas ? "\n" : "") + ateWas));
       if (opts.lang) o.lang = opts.lang;
       o.dir = "auto";
       b.appendChild(o);
     }
     return b;
   }
-  // One side of the place setting. A table that sends no photo still has a plate, so every table is framed alike.
-  function seat(side, look, caption, photoId, alt) {
-    var f = el("figure", "seat-" + side), plate;
-    if (look === "photo") plate = photoImg(photoId, alt, "plate");
-    else { plate = el("div", "plate " + look); plate.setAttribute("role", "img"); plate.setAttribute("aria-label", alt); }
-    f.appendChild(plate);
-    if (caption) { var c = el("figcaption", null, typeof caption === "string" ? caption : null); if (typeof caption !== "string") c.appendChild(caption); f.appendChild(c); }
+  // One side of the place setting: a photo that was really sent. A table that sent none has no empty plate drawn for it.
+  function seat(side, caption, photoId, alt) {
+    var f = el("figure", "seat-" + side);
+    f.appendChild(photoImg(photoId, alt, "plate"));
+    if (caption) f.appendChild(el("figcaption", null, caption));
     return f;
   }
-  // Our own seat while we are still answering: the empty plate is the button that adds the photo.
-  function pickerSeat(key) {
-    var f = el("figure", "seat-mine"), input = el("input", "visually-hidden"), has = !!state.photos[key], busy = !!state.photoBusy[key];
-    input.type = "file"; input.accept = "image/*"; input.id = "file-" + key; input.tabIndex = -1; input.setAttribute("aria-hidden", "true");
-    input.addEventListener("change", function () {
-      var file = input.files && input.files[0];
-      if (!file) return;
-      state.photoBusy[key] = true; delete state.errors[key]; render(true);
-      readPhoto(file, true).then(function (b64) { state.photos[key] = b64; }, function (e) { state.errors[key] = (e && e.code) || "bad_photo"; state.scrollError = true; })
-        .then(function () { delete state.photoBusy[key]; render(true); });
-    });
-    f.appendChild(input);
-    var cap = el("figcaption");
-    if (has) {
-      var img = el("img", "plate"); img.alt = t("plate_alt_mine"); img.src = "data:image/jpeg;base64," + state.photos[key];
-      f.appendChild(img);
-      add(cap, button("pick-" + key, t("plate_change"), "link", function () { input.click(); }), document.createTextNode(" "), button("drop-" + key, t("plate_remove"), "link", function () { delete state.photos[key]; render(true); }));
-    } else {
-      var ring = button("pick-" + key, busy ? "\u2026" : "+", "plate empty", function () { input.click(); });
-      ring.setAttribute("aria-label", busy ? t("photo_working") : t("plate_add")); ring.disabled = busy;
-      f.appendChild(ring);
-      cap.textContent = busy ? t("photo_working") : t("plate_add");
-    }
-    f.appendChild(cap);
-    return f;
-  }
-  function setting(d, full, name) {
-    var box = el("div", "setting"), revealed = d.state === "done" && !!d.theirs && shown(d.id), key = "a-" + d.id, mine, theirs;
-    if (d.state === "open" && !d.mine && full) mine = pickerSeat(key);
-    else if (d.mine) mine = seat("mine", d.mine.photo ? "photo" : "plain", t("seat_ours"), d.mine.photo, t("plate_alt_mine"));
-    else mine = seat("mine", "empty", t("seat_ours"), null, t("plate_alt_mine"));
-    if (revealed) theirs = seat("theirs", d.theirs.photo ? "photo" : "plain", name, d.theirs.photo, t("plate_alt_theirs"));
-    else if (d.theirs_in || (d.state === "done" && d.theirs)) theirs = seat("theirs", "covered", name, null, t("seat_covered", { name: name }));
-    else { var clock = d.other ? clockThere(d.other.zone, true) : null; theirs = seat("theirs", "empty", clock ? t("seat_clock", { name: name, time: clock.time }) : name, null, t("seat_empty", { name: name })); }
-    var candle = el("i", "candle" + (revealed ? " lit" : ""));
-    if (revealed) candle.appendChild(el("span", "visually-hidden", t("candle_lit")));
-    add(box, mine, candle, theirs);
-    if (revealed && !state.lit[d.id]) { state.lit[d.id] = 1; box.className += " just-lit"; }
+  // Shown once both tables have answered and an adult has opened it: the candle, lit. When both tables sent a photo the two
+  // sit either side of it, the way the tables sat. Otherwise a photo stays with its own answer, and nothing stands in for one
+  // that was not sent.
+  function bothPhotos(d) { return !!(d.mine && d.mine.photo && d.theirs && d.theirs.photo); }
+  function setting(d, name) {
+    var pair = bothPhotos(d), box = el("div", "setting" + (pair ? "" : " bare"));
+    var candle = el("i", "candle lit");
+    if (pair) {
+      candle.appendChild(el("span", "visually-hidden", t("candle_lit")));
+      add(box, seat("mine", t("seat_ours"), d.mine.photo, t("plate_alt_mine")), candle, seat("theirs", name, d.theirs.photo, t("plate_alt_theirs")));
+    } else add(box, candle, el("p", "lit-note", t("candle_lit")));
+    if (!state.lit[d.id]) { state.lit[d.id] = 1; box.className += " just-lit"; }
     return box;
   }
+  function mineSaid(d, withPhoto) { return saidBlock(t("your_answer"), d.mine.text, { mine: true, ate: d.mine.ate, photo: withPhoto ? d.mine.photo : null }); }
   function wordingSwitch(idTail) {
     var seg = el("div", "seg"); seg.setAttribute("role", "group");
     [["grown", false], ["little", true]].forEach(function (o) {
@@ -552,15 +533,21 @@
     });
     return seg;
   }
+  // The first question every pair meets is itself "what did you have for dinner", so the extra line would ask it twice.
+  var OPENER_QUESTION = 12;
   function answerForm(d) {
-    var f = el("div"), key = "a-" + d.id, busy = !!state.busy[key];
-    add(f, textField(key, t("answer_label"), { area: true, max: 400, hint: t("answer_hint"), invalid: !!state.errors[key] }), errorBox(key));
+    var f = el("div"), key = "a-" + d.id, ateKey = key + "-ate", busy = !!state.busy[key], askAte = d.question !== OPENER_QUESTION;
+    f.appendChild(textField(key, t("answer_label"), { area: true, max: 400, hint: t("answer_hint"), invalid: !!state.errors[key] }));
+    if (askAte) f.appendChild(textField(ateKey, t("ate_label"), { max: 80, hint: t("ate_hint") }));
+    // the photo is a small extra, and what may be in it is said before it is chosen
+    add(f, photoPicker(key, t("plate_add"), true, true), el("p", "hint", t("plate_note")), errorBox(key));
     var row = el("div", "row"), b = button("send-" + d.id, busy ? t("sending") : t("put_on_table"), "btn go wide", function () {
       if (!draft(key)) { state.errors[key] = "empty"; state.scrollError = true; render(true); return; }
-      act(key, function () { return LTApi.answer(d.id, draft(key), state.photos[key] || null); }, function () { clearDrafts(key); delete state.photos[key]; });
+      var ate = askAte ? draft(ateKey) : "";
+      act(key, function () { return LTApi.answer(d.id, draft(key), state.photos[key] || null, ate); }, function () { clearDrafts(key); delete state.photos[key]; });
     });
     b.disabled = busy || !!state.photoBusy[key];
-    add(row, b); add(f, row, el("p", "hint", t("plate_note")));
+    add(row, b); f.appendChild(row);
     return f;
   }
   // After our answer is down: a ready message to send the other family any way we like, since the app itself never pings anyone.
@@ -700,7 +687,7 @@
     if (form.kind) {
       var send = button("giftsend-" + d.id, busy ? t("sending") : t("gift_send"), "btn go", function () {
         var p = payload();
-        if (!p) { state.errors[key] = form.kind === "drawing" ? "bad_photo" : "empty"; render(true); return; }
+        if (!p) { state.errors[key] = form.kind === "drawing" ? "no_drawing" : form.kind === "wish" ? "pick_wish" : "empty"; render(true); return; }
         act(key, function () { return LTApi.gift(d.id, p); }, function () { clearDrafts(key); delete state.photos[key]; delete state.forms[key]; });
       });
       send.disabled = busy || !!state.photoBusy[key];
@@ -768,7 +755,6 @@
     var canReport = !d.reported;
     var reportHere = function () { return reportBlock("d" + d.id, name, function (reason) { return LTApi.report(d.id, reason); }); };
     if (open) {
-      card.appendChild(setting(d, full, name));
       if (!d.mine) {
         if (d.theirs_in) card.appendChild(el("p", "note warm", t("they_answered_first", { name: name })));
         if (full) {
@@ -777,7 +763,7 @@
           add(card, openUntil(d), skip, errorBox("x-" + d.id));
         }
       } else {
-        card.appendChild(saidBlock(t("your_answer"), d.mine.text));
+        card.appendChild(mineSaid(d, true));
         card.appendChild(el("p", "note", t("waiting_for", { name: name })));
         if (full) add(card, openUntil(d), nudgeRow(d, name));
       }
@@ -785,16 +771,15 @@
       return card;
     }
     if (d.reported) {
-      if (d.mine) card.appendChild(saidBlock(t("your_answer"), d.mine.text));
+      if (d.mine) card.appendChild(mineSaid(d, true));
       card.appendChild(el("p", "note", t("reported_note"))); return card;
     }
     if (d.state !== "done" || !d.theirs) {
-      if (d.mine) card.appendChild(saidBlock(t("your_answer"), d.mine.text));
+      if (d.mine) card.appendChild(mineSaid(d, true));
       card.appendChild(el("p", "note", d.state === "done" ? t("dinner_gone") : !d.mine && d.theirs_in ? t("dinner_missed", { name: name }) : t("dinner_closed")));
       if (canReport && d.theirs_in) card.appendChild(reportHere());
       return card;
     }
-    card.appendChild(setting(d, full, name));
     if (!shown(d.id)) {
       // their answer waits right under the question, where it cannot be missed
       var cover = el("div", "cover");
@@ -802,11 +787,12 @@
       var row = el("div", "row");
       row.appendChild(button("read-" + d.id, t("read_it"), "btn go wide", function () { reveal(d.id); }));
       cover.appendChild(row); card.appendChild(cover);
-      if (d.mine) card.appendChild(saidBlock(t("your_answer"), d.mine.text));
+      if (d.mine) card.appendChild(mineSaid(d, true));
       return card;
     }
-    card.appendChild(saidBlock(t("they_said", { name: name }), d.theirs.text, { original: d.theirs.original, lang: d.theirs.original_lang }));
-    if (d.mine) card.appendChild(saidBlock(t("your_answer"), d.mine.text));
+    card.appendChild(setting(d, name));
+    card.appendChild(saidBlock(t("they_said", { name: name }), d.theirs.text, { original: d.theirs.original, lang: d.theirs.original_lang, ate: d.theirs.ate, ateOriginal: d.theirs.ate_original, photo: bothPhotos(d) ? null : d.theirs.photo }));
+    if (d.mine) card.appendChild(mineSaid(d, !bothPhotos(d)));
     if (!full) {
       // in the book: recipes that were opened are listed on their own, everything else stays with its dinner
       giftsOf(d).forEach(function (g) { if (g.incoming && g.kind === "recipe" && shown("g:" + g.id)) return; card.appendChild(giftBox(g, name)); });
@@ -855,6 +841,14 @@
     if (!state.data) return false;
     return state.data.dinners.some(function (d) { return (d.state === "open" && !d.mine) || (d.state === "done" && d.theirs && !d.reported && !shown(d.id)); }) ||
       state.data.gifts.some(function (g) { return (g.incoming && !shown("g:" + g.id)) || (!g.incoming && g.cooked && !g.cooked.reaction); });
+  }
+  // "tomorrow", or "after 10:00 PM" when the wait ends later today
+  function pacedWhen(l) {
+    var until = typeof l.paced_until === "number" ? new Date(l.paced_until) : null, now = new Date();
+    if (!until || until.getFullYear() !== now.getFullYear() || until.getMonth() !== now.getMonth() || until.getDate() !== now.getDate()) return t("when_tomorrow");
+    var time = "";
+    try { time = until.toLocaleTimeString(ui(), { hour: "numeric", minute: "2-digit" }); } catch (e) { time = until.getHours() + ":" + ("0" + until.getMinutes()).slice(-2); }
+    return t("when_after", { time: time });
   }
   function startButton(l, idPrefix) {
     var key = "s-" + l.id, b = button(idPrefix + l.id, state.busy[key] ? t("starting") : t("start_dinner"), "btn go", function () {
@@ -945,7 +939,7 @@
         // the question is shown before anyone starts, so a family can pick its night for it
         if (typeof l.next_question === "number") li.appendChild(el("p", "quiet", t("next_question", { q: questionText(l.next_question) })));
         // one dinner a day with each family: today's is done, so the next one waits for tomorrow
-        if (l.paced) { var pl = el("p", "note", t("paced_line", { name: l.other.name })); pl.id = "paced-" + l.id; add(li, pl, errorBox("s-" + l.id)); ul.appendChild(li); return; }
+        if (l.paced) { var pl = el("p", "note", t("paced_line", { name: l.other.name, when: pacedWhen(l) })); pl.id = "paced-" + l.id; add(li, pl, errorBox("s-" + l.id)); ul.appendChild(li); return; }
         add(row2, startButton(l, "start-")); add(li, errorBox("s-" + l.id), row2); ul.appendChild(li);
       });
       b.appendChild(ul); v.appendChild(b);
@@ -1011,7 +1005,7 @@
       if (together) li.appendChild(el("p", "quiet", together === 1 ? t("tables_together_one") : t("tables_together", { n: together })));
       li.appendChild(errorBox("s-" + l.id));
       if (l.can_dine) { var row = el("div", "row"); row.appendChild(startButton(l, "tstart-")); li.appendChild(row); }
-      else if (l.paced) li.appendChild(el("p", "note", t("paced_line", { name: name })));
+      else if (l.paced) li.appendChild(el("p", "note", t("paced_line", { name: name, when: pacedWhen(l) })));
       if (l.kind === "guest" && l.other && !l.pending && !l.other.gone) li.appendChild(keepBlock(l, name));
       // the two ways out sit apart from everything else, at the end
       if (state.confirm[key]) {
@@ -1057,7 +1051,6 @@
     }
     v.appendChild(inv);
     var join = el("div", "block"); join.id = "joinBlock";
-    if (state.joinCode && !local.drafts["j-code"]) local.drafts["j-code"] = prettyCode(state.joinCode);
     add(join, el("h3", null, t("join_title")), textField("j-code", t("join_label"), { max: 12, hint: t("join_hint"), invalid: !!state.errors.join }), errorBox("join"));
     var jrow = el("div", "row"), jb = button("b-join", t("join_go"), "btn go", function () {
       if (!draft("j-code")) { state.errors.join = "bad_code"; state.scrollError = true; render(true); return; }
@@ -1240,13 +1233,17 @@
       add(head, el("p", "when", t("print_when", { date: dateText(d.done_at || d.created_at), who: d.other && place ? t("print_with", { name: name, place: place }) : name })), el("h2", null, questionText(d.question)));
       sec.appendChild(head);
       var pair = el("div", "pb-pair"), mine = el("div"), theirs = el("div"), open = !!d.theirs && shown(d.id);
-      // the two plates sit side by side above the two answers, the way the tables sat. A table with no photo still has its plate.
-      var plates = el("div", "pb-plates"), blank = function () { return el("div", "pb-plate none"); };
-      add(plates, d.mine && d.mine.photo ? pic(d.mine.photo, "pb-plate") : blank(), open && d.theirs.photo ? pic(d.theirs.photo, "pb-plate") : blank());
+      // the photos that were sent sit above the answers, each on its own side. A table that sent none has nothing drawn for it.
+      var plates = el("div", "pb-plates"), gap = function () { return el("div", "pb-gap"); };
+      add(plates, d.mine && d.mine.photo ? pic(d.mine.photo, "pb-plate") : gap(), open && d.theirs.photo ? pic(d.theirs.photo, "pb-plate") : gap());
       if ((d.mine && d.mine.photo) || (open && d.theirs.photo)) head.appendChild(plates);
-      if (d.mine) add(mine, el("h3", null, t("print_we_said")), el("p", "pb-words", d.mine.text));
+      if (d.mine) {
+        add(mine, el("h3", null, t("print_we_said")), el("p", "pb-words", d.mine.text));
+        if (d.mine.ate) mine.appendChild(el("p", "pb-ate", t("ate_mine") + t("colon") + d.mine.ate));
+      }
       if (open) {
         add(theirs, el("h3", null, t("they_said", { name: name })), el("p", "pb-words", d.theirs.text));
+        if (d.theirs.ate) theirs.appendChild(el("p", "pb-ate", t("ate_theirs") + t("colon") + d.theirs.ate));
         if (d.theirs.original && d.theirs.original !== d.theirs.text) theirs.appendChild(el("p", "pb-original", t("in_their_words") + t("colon") + d.theirs.original));
       }
       add(pair, mine, theirs); sec.appendChild(pair);
@@ -1385,7 +1382,9 @@
     v.appendChild(fold(s, "safety"));
     var st = el("div", "block"); add(st, el("h3", null, t("stored_title")), el("p", "quiet", t("stored"))); v.appendChild(fold(st, "stored"));
     var about = aboutBlock(); if (about) v.appendChild(fold(about, "about"));
-    var tb = troubleBlock(); if (tb) v.appendChild(fold(tb, "trouble"));
+    var tb = null;
+    try { tb = troubleBlock(); } catch (e) { tb = null; }
+    if (tb) v.appendChild(fold(tb, "trouble"));
     var d = el("div", "block");
     add(d, el("h3", null, LTApi.live ? t("delete_title") : t("sample_title")));
     if (LTApi.live) d.appendChild(el("p", "quiet", t("delete_lead")));
@@ -1625,12 +1624,19 @@
     var join = /^join-([A-Za-z0-9]{8})$/.exec(h);
     if (join) {
       if (local.used.indexOf(join[1].toUpperCase()) >= 0) { state.view = "tonight"; return; }      // that invitation was already used here
-      state.joinCode = join[1].toUpperCase(); state.view = "tables"; return;
+      // The code in the link just opened is the one that counts. It replaces anything typed or opened before, so an
+      // older link can never be the one that is used.
+      state.joinCode = join[1].toUpperCase(); state.view = "tables";
+      local.drafts["w-invite"] = local.drafts["j-code"] = prettyCode(state.joinCode); saveLocal();
+      return true;
     }
     if (VIEWS.indexOf(h) >= 0) state.view = h;
   }
+  // An invitation code is for this visit only. One left in a box on an earlier day is forgotten before anything is drawn.
+  delete local.drafts["w-invite"]; delete local.drafts["j-code"];
   readHash();
-  window.addEventListener("hashchange", function () { var before = state.view; readHash(); if (state.view !== before) render(true); });
+  // a second invitation link opened in the same tab must show its own code at once, even though the screen stays the same
+  window.addEventListener("hashchange", function () { var before = state.view, fresh = readHash() === true; if (fresh) { delete state.errors.join; delete state.errors.create; } if (fresh || state.view !== before) render(true); });
   document.addEventListener("focusout", function () { if (saveTimer) saveNow(); window.setTimeout(function () { if (state.dirty && !fieldFocused()) render(false); }, 60); });
   var lastMinute = 0;
   function tick() {

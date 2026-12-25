@@ -24,6 +24,9 @@ var LTApi = (function () {
     if (troubleList) return troubleList;
     try { troubleList = JSON.parse(window.localStorage.getItem(TROUBLE) || "[]"); } catch (e) { troubleList = []; }
     if (!Array.isArray(troubleList)) troubleList = [];
+    // only entries of the shape this app writes are kept, cut to the lengths it writes
+    troubleList = troubleList.filter(function (x) { return x && typeof x === "object" && typeof x.at === "number" && isFinite(x.at) && typeof x.ask === "string" && typeof x.how === "string"; })
+      .slice(-12).map(function (x) { return { at: x.at, ask: plain(x.ask, 60), how: plain(x.how, 24), status: x.status | 0, more: plain(typeof x.more === "string" ? x.more : "", 140) }; });
     return troubleList;
   }
   function plain(x, max) { return String(x === undefined || x === null ? "" : x).replace(/[^\x20-\x7E]/g, " ").replace(/[a-f0-9]{24,}|[A-Za-z0-9_-]{30,}/g, "*").slice(0, max); }
@@ -36,6 +39,14 @@ var LTApi = (function () {
       window.localStorage.setItem(TROUBLE, JSON.stringify(list));
     } catch (e) { /* not kept */ }
   }
+
+  // How an unreadable answer looked, without any of what it said: its kind, its length, and whether it began like JSON, like
+  // a web page, or like something else. An answer can hold a name, a key or a family's words, so none of it is kept.
+  function shape(res, text) {
+    var type = /^[\w.+-]+\/[\w.+-]+/.exec(res.headers.get("content-type") || ""), first = text.charAt(0);
+    return (type ? type[0].slice(0, 40) : "no type") + ", " + text.length + " characters, begins like " + (first === "{" || first === "[" ? "JSON" : first === "<" ? "a web page" : text ? "something else" : "nothing");
+  }
+  var emptyRun = 0;
 
   // ---------- the real server ----------
   // raw: undefined for an ordinary answer, "sync" for the table (which may be answered "nothing changed"), true for a photo.
@@ -56,7 +67,7 @@ var LTApi = (function () {
     return window.fetch(BASE + "/v1" + path, { method: method, headers: headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined, cache: raw === true ? (opts.fresh ? "reload" : "default") : "no-store" })
       .then(function (res) {
         // nothing changed since last time: the server says so in one line and the table we already hold is still right
-        if (tagged && res.status === 304) { window.clearTimeout(timer); return JSON.parse(lastSync.text); }
+        if (tagged && res.status === 304) { window.clearTimeout(timer); emptyRun = 0; return JSON.parse(lastSync.text); }
         if (raw === true && res.ok) return res.blob().then(function (blob) {
           window.clearTimeout(timer);
           if (!blob || !blob.size) return failed("server", res.status, "empty photo", "type " + (blob ? blob.type : "none"));
@@ -68,12 +79,19 @@ var LTApi = (function () {
           try { data = JSON.parse(text); } catch (e) { readable = false; }
           if (res.ok && raw === "sync") {
             // some browsers hand "nothing changed" over as an empty answer instead of saying so
-            if (!readable && tagged && !text) return JSON.parse(lastSync.text);
-            if (!readable) return failed("server", res.status, "unreadable", (res.headers.get("content-type") || "no type") + ", " + text.length + " characters: " + text.slice(0, 60));
+            // ...but only a few times in a row: after that the whole table is asked for, so a stuck device cannot go on
+            // showing a table that has changed
+            if (!readable && tagged && !text) {
+              if (++emptyRun <= 3) return JSON.parse(lastSync.text);
+              emptyRun = 0;
+              return failed("server", res.status, "", "");
+            }
+            if (!readable) return failed("server", res.status, "unreadable", shape(res, text));
+            emptyRun = 0;
             var tag = res.headers.get("etag"); lastSync = tag ? { key: key, tag: tag, text: text } : null;
             return data;
           }
-          if (!readable) return failed("server", res.status, "unreadable", (res.headers.get("content-type") || "no type") + ", " + text.length + " characters: " + text.slice(0, 60));
+          if (!readable) return failed("server", res.status, "unreadable", shape(res, text));
           if (res.ok) return data;
           var err = data && data.error, code = err && typeof err.code === "string" ? err.code : "server", detail = err && typeof err.detail === "string" ? err.detail.slice(0, 160) : "";
           // an ordinary no (a wrong code, a photo with someone in it) is not trouble. A server that failed, or was too busy, is.
@@ -113,7 +131,7 @@ var LTApi = (function () {
     keep: function (link, yes) { return call("POST", "/links/" + link + "/keep", { keep: yes }); },
     leave: function (link) { return call("POST", "/links/" + link + "/leave", {}); },
     startDinner: function (link) { return call("POST", "/dinners", { link: link }); },
-    answer: function (dinner, text, photo) { var b = { text: text }; if (photo) b.photo = photo; return call("POST", "/dinners/" + dinner + "/entry", b); },
+    answer: function (dinner, text, photo, ate) { var b = { text: text }; if (photo) b.photo = photo; if (ate) b.ate = ate; return call("POST", "/dinners/" + dinner + "/entry", b); },
     gift: function (dinner, payload) { return call("POST", "/dinners/" + dinner + "/gift", payload); },
     cooked: function (gift, photo) { return call("POST", "/gifts/" + gift + "/cooked", { photo: photo }); },
     react: function (cooked, reaction) { return call("POST", "/cooked/" + cooked + "/react", { reaction: reaction }); },
@@ -275,10 +293,14 @@ var LTApi = (function () {
   var SAMPLE = {
     morales: { name: "La mesa de los domingos", lang: "es", zone: "America/Mexico_City",
       answers: {
+        12: ["Esta noche hubo enfrijoladas con queso y un poco de arroz. Las hizo pap\u00E1, y Sof\u00EDa puso la mesa.", "Tonight we had enfrijoladas (tortillas dipped in bean sauce) with cheese and a little rice. Dad made them, and Sof\u00EDa set the table."],
+        36: ["Entre semana, pan dulce con caf\u00E9 con leche y fruta. Los domingos, chilaquiles, y Mateo siempre pide m\u00E1s salsa.", "On weekdays, sweet bread with milky coffee and fruit. On Sundays, chilaquiles (fried tortilla pieces in salsa), and Mateo always asks for more salsa."],
         0: ["Mateo dijo que los domingos de tamales con su abuela. Los grandes dijimos que cenar todos juntos, aunque sea tarde.", "Mateo said Sunday tamales (corn dough steamed in husks) with his grandmother. The grown-ups said eating dinner all together, even when it is late."],
         15: ["La mejor fue el mole que hizo la t\u00EDa Lupita cuando naci\u00F3 Sof\u00EDa. Est\u00E1bamos los catorce en una mesa para seis.", "The best was the mole (a dark sauce of chiles, seeds and chocolate) Aunt Lupita made when Sof\u00EDa was born. All fourteen of us were at a table for six."],
         40: ["Extra\u00F1amos la sopa de fideo de la abuela Carmen. Nadie la hace igual, y eso que tenemos su receta.", "We miss Grandma Carmen\u2019s sopa de fideo (thin noodles in tomato broth). Nobody makes it the same, even though we have her recipe."]
       },
+      // what was on their table on the nights the question was about something else
+      ate: { 36: ["Sopa de fideo y tortillas.", "Sopa de fideo (thin noodles in tomato broth) and tortillas."], 40: ["Tacos de frijol con queso y agua de jamaica.", "Bean and cheese tacos, with agua de jamaica (a cold hibiscus drink)."], 0: ["Arroz rojo, frijoles y huevo.", "Red rice, beans and egg."], 15: ["Caldo de pollo con verduras.", "Chicken soup with vegetables."] },
       recipe: function (us) { return { title: "Sopa de fideo (thin noodles in tomato broth)", intro: "Grandma Carmen made this whenever someone came home tired.",
         ingredients: [us ? "7 oz thin fideo noodles" : "200 g thin fideo noodles", "3 ripe tomatoes", "A quarter of a white onion", "1 clove of garlic", us ? "6 cups chicken or vegetable broth" : "1.5 liters chicken or vegetable broth", us ? "2 tablespoons oil" : "30 ml oil", "Salt", "Lime, to serve"],
         steps: ["Blend the tomatoes, onion and garlic until smooth.", "Heat the oil in a pot and fry the dry noodles, stirring, until golden.", "Pour in the tomato blend through a strainer and cook for 3 minutes.", "Add the broth and salt. Simmer for 10 minutes, until the noodles are soft.", "Serve with a squeeze of lime."],
@@ -287,10 +309,13 @@ var LTApi = (function () {
       // The same answers and gifts as a Japanese-writing table reads them.
       tr: { ja: {
         answers: {
+          12: "今夜はチーズをのせたエンフリホラーダス（豆のソースにくぐらせたトルティーヤ）と、ごはんを少し。お父さんが作って、ソフィアが食卓の用意をしました。",
+          36: "平日は甘いパンとカフェオレ、それに果物。日曜日はチラキレス（揚げたトルティーヤをサルサで煮た料理）で、マテオはいつもサルサのおかわりを頼みます。",
           0: "マテオは、日曜日におばあちゃんと食べるタマレス（とうもろこしの生地を皮で包んで蒸した料理）だと言いました。大人たちは、遅くなっても家族そろって夕食を食べることだと答えました。",
           15: "いちばんは、ソフィアが生まれたときにルピタおばさんが作ってくれたモーレ（唐辛子と木の実、チョコレートの濃いソース）です。6人用のテーブルに、14人全員が集まりました。",
           40: "カルメンおばあちゃんのソパ・デ・フィデオ（細い麺のトマトスープ）が恋しいです。レシピはあるのに、誰が作っても同じ味になりません。"
         },
+        ate: { 36: "ソパ・デ・フィデオ（細い麺のトマトスープ）とトルティーヤ。", 40: "豆とチーズのタコスと、アグア・デ・ハマイカ（ハイビスカスの冷たい飲みもの）。", 0: "赤いごはん、豆、たまご。", 15: "野菜入りのチキンスープ。" },
         recipe: function (us) { return { title: "ソパ・デ・フィデオ（細い麺のトマトスープ）", intro: "カルメンおばあちゃんは、誰かが疲れて帰ってくるたびにこれを作りました。",
           ingredients: [us ? "フィデオ（細い麺） 7オンス" : "フィデオ（細い麺） 200g", "完熟トマト 3個", "白玉ねぎ 4分の1個", "にんにく 1かけ", us ? "チキンまたは野菜のスープ 6カップ" : "チキンまたは野菜のスープ 1.5リットル", us ? "油 大さじ2" : "油 30ml", "塩", "ライム（仕上げ用）"],
           steps: ["トマト、玉ねぎ、にんにくをミキサーでなめらかにします。", "鍋に油を熱し、乾いた麺を混ぜながら、きつね色になるまで炒めます。", "こし器を通してトマトのソースを加え、3分煮ます。", "スープと塩を加え、麺がやわらかくなるまで10分ほど弱火で煮ます。", "ライムをしぼっていただきます。"],
@@ -299,17 +324,21 @@ var LTApi = (function () {
       } } },
     carter: { name: "The lake house table", lang: "en", zone: "America/Chicago",
       answers: {
+        12: ["Tonight it was chili and skillet cornbread. Mom made the chili, and Ruby stirred the cornbread batter.", "Esta noche hubo chili (guiso de carne y frijoles) y pan de ma\u00EDz al sart\u00E9n. Mam\u00E1 hizo el chili, y Ruby bati\u00F3 la masa del pan."],
+        36: ["Oatmeal with brown sugar on school days. On Saturdays Dad makes pancakes, and the dog waits under the table.", "Avena con az\u00FAcar morena los d\u00EDas de escuela. Los s\u00E1bados pap\u00E1 hace panqueques, y el perro espera debajo de la mesa."],
         0: ["Ruby said Friday pancakes for dinner. The grown-ups said walking to the lake after we eat, even in the cold.", "Ruby dijo que los viernes de panqueques para cenar. Los grandes dijimos que caminar hasta el lago despu\u00E9s de comer, aunque haga fr\u00EDo."],
         15: ["The best was the fish fry at Grandpa Joe\u2019s the summer the power went out. We ate by flashlight and nobody wanted to leave.", "La mejor fue el pescado frito en casa del abuelo Joe el verano en que se fue la luz. Comimos con linternas y nadie quer\u00EDa irse."],
         40: ["We miss Grandma Dot\u2019s cornbread. She never measured anything, so we are still guessing.", "Extra\u00F1amos el cornbread (pan de ma\u00EDz) de la abuela Dot. Nunca med\u00EDa nada, as\u00ED que seguimos adivinando."]
       },
+      ate: { 36: ["Baked chicken, green beans and rice.", "Pollo al horno, ejotes y arroz."], 40: ["Grilled cheese sandwiches and tomato soup.", "S\u00E1ndwiches de queso a la plancha y sopa de tomate."], 0: ["Spaghetti with meat sauce and salad.", "Espagueti con salsa de carne y ensalada."], 15: ["Fish sticks, peas and mashed potatoes.", "Palitos de pescado, ch\u00EDcharos y pur\u00E9 de papa."] },
       recipe: function (us) { return { title: "Skillet cornbread (pan de ma\u00EDz al sart\u00E9n)", intro: "La abuela Dot lo hac\u00EDa en un sart\u00E9n de hierro que ya era de su mam\u00E1.",
         ingredients: [us ? "1 taza de harina de ma\u00EDz" : "150 g de harina de ma\u00EDz", us ? "1 taza de harina de trigo" : "125 g de harina de trigo", "1 cucharada de polvo para hornear", "1 cucharadita de sal", us ? "1 taza de leche" : "240 ml de leche", "2 huevos", us ? "4 cucharadas de mantequilla derretida" : "60 g de mantequilla derretida"],
         steps: [us ? "Calienten el horno a 425 \u00B0F con el sart\u00E9n adentro." : "Calienten el horno a 220 \u00B0C con el sart\u00E9n adentro.", "Mezclen las harinas, el polvo para hornear y la sal.", "Agreguen la leche, los huevos y la mantequilla. Mezclen apenas lo necesario.", "Viertan la mezcla en el sart\u00E9n caliente y horneen 20 minutos, hasta que dore."],
         swaps: ["Sin sart\u00E9n de hierro: usen cualquier molde que pueda ir al horno."], allergens: ["wheat", "milk", "eggs"] }; },
       word: { word: "potluck", meaning: "Una comida en la que cada familia lleva un platillo para compartir.", say: "pot-lak" } }
   };
-  var DEMO_QUESTIONS = [0, 15, 40];
+  // the same first two questions every real pair meets, then one that leads to the recipe the sample family leaves
+  var DEMO_QUESTIONS = [12, 36, 40];
   // Which made-up family sits across is decided once, when the table is set, and does not change after.
   function sample() { return SAMPLE[demo.family === "carter" ? "carter" : "morales"]; }
   // What the made-up family wrote, in this table's language when the sample has it. Otherwise the family's usual translation.
@@ -335,7 +364,8 @@ var LTApi = (function () {
     demo.dinners.forEach(function (d) {
       if (d.state === "open" && d.mine && !d.theirs && d.due && now >= d.due) {
         var a = s.answers[d.question] || s.answers[0], plate = samplePlate(d.question), tr = reading(s);
-        d.theirs = { text: tr ? (tr.answers[d.question] || tr.answers[0]) : a[1], lang: demo.me.lang, original: a[0], original_lang: s.lang, photo: plate ? putPhoto(plate) : null, at: now };
+        var ate = s.ate && s.ate[d.question] ? s.ate[d.question] : null, ateRead = ate ? (tr && tr.ate && tr.ate[d.question] ? tr.ate[d.question] : ate[1]) : "";
+        d.theirs = { text: tr ? (tr.answers[d.question] || tr.answers[0]) : a[1], lang: demo.me.lang, original: a[0], original_lang: s.lang, ate: ateRead, ate_original: ate ? ate[0] : "", photo: plate ? putPhoto(plate) : null, at: now };
         d.state = "done"; d.done_at = now; d.giftDue = now + 4000; changed = true;
       }
       if (d.state === "done" && d.giftDue && now >= d.giftDue && demo.link) {
@@ -424,7 +454,7 @@ var LTApi = (function () {
       var d = { id: id(), link: demo.link.id, state: "open", question: DEMO_QUESTIONS[demo.dinners.length % DEMO_QUESTIONS.length], created_at: Date.now(), mine: null, theirs: null };
       demo.dinners.unshift(d); saveDemo(); return Promise.resolve({ dinner: d.id });
     },
-    answer: function (did, text, photo) {
+    answer: function (did, text, photo, ate) {
       var d = findDinner(did);
       if (!d) return refuse("not_found", 404);
       if (d.state !== "open") return refuse("closed", 409);
@@ -432,7 +462,10 @@ var LTApi = (function () {
       var t = cleanText(text, 400);
       if (!t) return refuse(typeof text === "string" && text.trim() ? "too_long" : "empty", 400);
       if (contactIn(t)) return refuse("blocked_contact", 422);
-      d.mine = { text: t, photo: photo ? putPhoto("data:image/jpeg;base64," + photo) : null, at: Date.now() };
+      var a = typeof ate === "string" && ate.trim() ? cleanText(ate, 80) : "";
+      if (typeof ate === "string" && ate.trim() && !a) return refuse("too_long", 400);
+      if (a && (contactIn(a) || contactIn(t + " " + a))) return refuse("blocked_contact", 422);
+      d.mine = { text: t, ate: a, photo: photo ? putPhoto("data:image/jpeg;base64," + photo) : null, at: Date.now() };
       d.due = Date.now() + 2500; saveDemo();
       return Promise.resolve({ ok: true, done: false });
     },
