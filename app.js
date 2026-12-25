@@ -46,7 +46,7 @@
   var state = {
     data: null, sig: "", view: "tonight", dirty: false, loading: false, offline: false,
     busy: {}, errors: {}, notes: {}, forms: {}, confirm: {}, photos: {}, photoBusy: {},
-    invite: null, joinCode: "", keyShown: false, lost: false, move: null, arrived: {}, lit: {}, scrollTo: "", scrollError: false,
+    why: {}, offWhy: "", offDetail: "", invite: null, joinCode: "", keyShown: false, lost: false, move: null, arrived: {}, lit: {}, scrollTo: "", scrollError: false,
     welcome: { lang: "", measures: "" }
   };
   var zone = LT.viewerZone() || "UTC";
@@ -245,6 +245,8 @@
   }
   function errorBox(key) {
     var p = el("p", "error", state.errors[key] ? errorText(state.errors[key]) : "");
+    // whoever runs this copy can ask the server for a short reason while trying it out
+    if (state.errors[key] === "server" && state.why[key]) p.appendChild(el("span", "why", " [" + state.why[key] + "]"));
     p.setAttribute("role", "alert");
     return p;
   }
@@ -286,7 +288,7 @@
   // Runs one call to the server, shows "checking" while it runs, shows the reason if it is refused, then refreshes.
   function act(key, start, onOk) {
     if (state.busy[key]) return;
-    state.busy[key] = true; delete state.errors[key]; delete state.notes[key];
+    state.busy[key] = true; delete state.errors[key]; delete state.notes[key]; delete state.why[key];
     render(true);
     var p;
     try { p = start(); } catch (e) { p = Promise.reject({ code: "server" }); }
@@ -297,6 +299,9 @@
     }, function (e) {
       delete state.busy[key];
       state.errors[key] = (e && typeof e.code === "string" && e.code) || "server";
+      if (e && typeof e.detail === "string" && e.detail) state.why[key] = e.detail;
+      // the answer was lost, but the thing itself may have arrived: look, so the screen shows what is true
+      if ((state.errors[key] === "server" || state.errors[key] === "network") && LTApi.hasKey()) window.setTimeout(function () { refresh(false); }, 1500);
       // another tab set or claimed a table while this page stood open: show that table, and write nothing over it
       if (state.errors[key] === "has_table") { delete state.errors[key]; state.loading = true; render(true); refresh(true); return; }
       // the key is never thrown away because of one answer from the server: the family decides
@@ -305,7 +310,7 @@
       render(true);
     });
   }
-  var syncing = false, asked = 0, applied = 0;
+  var syncing = false, asked = 0, applied = 0, misses = 0;
   function refresh(force) {
     if (!LTApi.hasKey()) { state.data = null; state.loading = false; render(force); return Promise.resolve(); }
     if (syncing && !force) return Promise.resolve();
@@ -314,7 +319,7 @@
     return LTApi.sync().then(function (data) {
       syncing = false;
       if (mine < applied || !goodData(data)) return;          // an older answer never replaces a newer one
-      applied = mine;
+      applied = mine; misses = 0;
       var sig = JSON.stringify([data.me, data.links, data.dinners, data.gifts]), first = !state.sig;
       var changed = sig !== state.sig || state.offline || state.loading || state.lost;
       state.data = data; state.sig = sig; state.offline = false; state.loading = false; state.lost = false;
@@ -332,10 +337,20 @@
       syncing = false;
       if (mine < applied) return;
       if (e && e.code === "no_table") { state.lost = true; state.loading = false; render(true); return; }
+      // One missed answer happens on any phone: a tunnel, a lift, the app coming back from the background. Ask once more
+      // in a few seconds before telling the family anything. A page that has had no answer at all yet says so at once.
+      misses += 1;
+      if (misses === 1 && applied > 0 && !state.loading && !state.offline) {
+        window.setTimeout(function () { if (!document.hidden) refresh(false); }, 4000);
+        if (force) render(true);
+        return;
+      }
       // no signal, or the server is down: keep showing what the phone last saw, and never fall back to "set your table"
-      var was = state.offline || state.loading;
-      state.offline = true; state.loading = false;
-      if (force || !was) render(force);
+      var was = state.offline || state.loading, why = e && e.code === "network" ? "network" : "server", told = state.offWhy;
+      state.offline = true; state.loading = false; state.offWhy = why; state.offDetail = e && typeof e.detail === "string" ? e.detail : "";
+      if (force || !was || told !== why) render(force);
+      // while the server is not answering, ask a little more often than usual, so the table comes back soon after it does
+      window.setTimeout(function () { if (state.offline && !document.hidden) refresh(false); }, 8000);
     });
   }
   function leaveTable() { LTApi.forget(); dropLast(); state.data = null; state.sig = ""; state.offline = false; state.loading = false; state.lost = false; render(true); }
@@ -366,9 +381,12 @@
     if (!w.lang) w.lang = ui();
     if (!w.measures) w.measures = /-US$/i.test(window.navigator.language || "") ? "us" : "metric";
     add(v, el("h2", null, t("welcome_title")), el("p", "quiet", t("welcome_lead")));
-    if (state.joinCode) v.appendChild(el("p", "status", t("welcome_invited")));
-    var nameField = textField("w-name", t("welcome_name"), { max: 40, hint: t("welcome_name_hint"), invalid: !!bad && bad !== "adult_needed" });
+    if (LTApi.live && state.joinCode && !state.joinFilled) { state.joinFilled = true; if (!local.drafts["w-invite"]) { local.drafts["w-invite"] = prettyCode(state.joinCode); saveLocal(); } }
+    var invited = LTApi.live ? !!draft("w-invite") : !!state.joinCode;
+    if (invited || state.notes.moved) { var note = el("p", "status", t(state.notes.moved ? "welcome_code_moved" : "welcome_invited")); note.id = "invitedNote"; note.setAttribute("role", "status"); v.appendChild(note); }
+    var nameField = textField("w-name", t("welcome_name"), { max: 40, hint: t("welcome_name_hint"), invalid: !!bad && bad !== "adult_needed" && bad !== "bad_invite" });
     v.appendChild(nameField);
+    if (LTApi.live) v.appendChild(textField("w-invite", t("welcome_invite_label"), { max: 12, hint: t("welcome_invite_hint"), invalid: bad === "bad_invite" }));
     var check = el("div", "check"), box = el("input"), boxLabel = el("label", null, t("welcome_adult"));
     box.type = "checkbox"; box.id = "f-adult"; box.checked = !!w.adult; boxLabel.htmlFor = "f-adult";
     if (bad === "adult_needed") box.setAttribute("aria-invalid", "true");
@@ -378,15 +396,20 @@
     var row = el("div", "row"), goBtn = button("b-set", state.busy.create ? t("starting") : t("welcome_go"), "btn go wide", function () {
       if (!draft("w-name")) { state.errors.create = "too_short"; state.scrollError = true; render(true); return; }
       if (!w.adult) { state.errors.create = "adult_needed"; state.scrollError = true; render(true); return; }
-      var code = state.joinCode;
+      var code = LTApi.live ? codeOnly(draft("w-invite")) : state.joinCode, missed = "";
+      if (code && code.length !== 8) { state.errors.create = "bad_invite"; state.scrollError = true; render(true); return; }
       act("create", function () {
         return LTApi.createTable({ name: draft("w-name"), lang: w.lang, zone: zone, measures: w.measures, adult: true }).then(function (r) {
           if (!code) return r;
           // they came by an invitation: ask to sit down right away, so there is no second button to find
-          return LTApi.accept(code).then(function (a) { usedCode(code); state.notes.join = t("asked", { name: a && a.other ? a.other.name : "" }); return r; }, function () { return r; });
+          return LTApi.accept(code).then(function (a) { usedCode(code); state.notes.join = t("asked", { name: a && a.other ? a.other.name : "" }); return r; },
+            function (e) { missed = (e && typeof e.code === "string" && e.code) || "server"; return r; });
         });
       }, function () {
-        clearDrafts("w-"); local.ui = Object.prototype.hasOwnProperty.call(STRINGS, w.lang) ? w.lang : local.ui; if (LTApi.live) local.keyAsk = 1; saveLocal();
+        clearDrafts("w-"); delete state.notes.moved;
+        // the table is set, but the invitation did not go through: say so where the invitation box is, with the code still in it
+        if (missed) { local.drafts["j-code"] = prettyCode(code); state.errors.join = missed; state.scrollTo = "joinBlock"; }
+        local.ui = Object.prototype.hasOwnProperty.call(STRINGS, w.lang) ? w.lang : local.ui; if (LTApi.live) local.keyAsk = 1; saveLocal();
         state.view = code ? "tables" : "tonight";
         try { window.history.replaceState(null, "", "#" + state.view); window.scrollTo(0, 0); } catch (e) { /* fine */ }
       });
@@ -411,9 +434,20 @@
       add(k, el("h3", null, t("welcome_have_key")), el("p", "quiet", t("welcome_have_key_lead")), textField("w-key", t("welcome_key_label"), { invalid: !!state.errors.usekey }), errorBox("usekey"));
       var kr = el("div", "row"), kb = button("b-usekey", t("welcome_key_go"), "btn", function () {
         var typed = draft("w-key"), code = typed.toUpperCase().replace(/[^A-Z0-9]/g, "");
-        if (/^[a-f0-9]{32}\.[A-Za-z0-9_-]{20,80}$/.test(typed)) act("usekey", function () { return LTApi.useKey(typed); }, function () { clearDrafts("w-"); });
-        else if (code.length === 8) act("usekey", function () { return LTApi.claim(code); }, function () { clearDrafts("w-"); });
-        else { state.errors.usekey = "bad_code"; render(true); }
+        var notFound = function (e) { return Promise.reject(e && e.code === "bad_code" ? { code: "bad_move", status: e.status } : e); };
+        if (/^[a-f0-9]{32}\.[A-Za-z0-9_-]{20,80}$/.test(typed)) act("usekey", function () { return LTApi.useKey(typed).then(null, notFound); }, function () { clearDrafts("w-"); });
+        else if (code.length === 8) act("usekey", function () {
+          return LTApi.claim(code).then(null, function (e) {
+            // an invitation from another family, typed into the box for moving a table: put it where it belongs
+            if (e && e.code === "invite_code") return { moved: true };
+            return notFound(e);
+          });
+        }, function (r) {
+          if (!r || !r.moved) { clearDrafts("w-"); return; }
+          local.drafts["w-invite"] = prettyCode(code); delete local.drafts["w-key"]; saveLocal();
+          state.notes.moved = true; state.scrollTo = "invitedNote"; say(t("welcome_code_moved"));
+        });
+        else { state.errors.usekey = "bad_move"; render(true); }
       });
       kb.disabled = !!state.busy.usekey;
       add(kr, kb); k.appendChild(kr); v.appendChild(k);
@@ -881,6 +915,7 @@
       add(e, el("p", "who", t("question_plain")), el("p", "question", questionText(soloQuestion())), wordingSwitch("solo"),
         el("p", "note", t("tonight_empty")));
       var row = el("div", "row"); row.appendChild(button("b-invite", t("tonight_invite"), "btn go wide", function () { go("tables"); }));
+      if (LTApi.live) row.appendChild(button("b-have-invite", t("tonight_have_invite"), "link", function () { go("tables"); state.scrollTo = "joinBlock"; render(true); }));
       e.appendChild(row); v.appendChild(e);
     } else if (ready.length) {
       var b = el("div", "block"); b.appendChild(el("h3", null, t("tonight_sit_with")));
@@ -926,6 +961,8 @@
     if (state.joinCode === c) state.joinCode = "";
     try { if (/^#join-/.test(window.location.hash)) window.history.replaceState(null, "", "#" + state.view); } catch (e) { /* fine */ }
   }
+  function codeOnly(typed) { return String(typed || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+  function prettyCode(code) { var c = codeOnly(code); return c.length === 8 ? c.slice(0, 4) + "-" + c.slice(4) : c; }
   function inviteMessage(code) {
     var url = "";
     try { url = window.location.href.split("#")[0] + "#join-" + code; } catch (e) { url = ""; }
@@ -972,7 +1009,8 @@
     });
     if (state.invite && typeof state.invite.code === "string") {
       var code = state.invite.code, msg = inviteMessage(code), box = el("div", "cover");
-      add(box, el("p", "label", t("invite_code_is")), el("p", "code", code.slice(0, 4) + "-" + code.slice(4)), el("p", "hint", t(state.invite.sample ? "e_sample" : "invite_code_note")));
+      add(box, el("p", "label", t("invite_code_is")), el("p", "code", code.slice(0, 4) + "-" + code.slice(4)), el("p", "quiet", t(state.invite.sample ? "e_sample" : "invite_how")));
+      if (!state.invite.sample) box.appendChild(el("p", "hint", t("invite_code_note")));
       var crow = el("div", "row");
       crow.appendChild(button("copy-invite", state.notes.copied ? t("invite_copied") : t("invite_copy"), "btn", function () {
         var done = function () { state.notes.copied = true; render(true); }, fallback = function () { state.notes.copyFallback = true; render(true); };
@@ -990,9 +1028,9 @@
       inv.appendChild(box);
     }
     v.appendChild(inv);
-    var join = el("div", "block");
-    if (state.joinCode && !local.drafts["j-code"]) local.drafts["j-code"] = state.joinCode;
-    add(join, el("h3", null, t("join_title")), textField("j-code", t("join_label"), { max: 12, invalid: !!state.errors.join }), errorBox("join"));
+    var join = el("div", "block"); join.id = "joinBlock";
+    if (state.joinCode && !local.drafts["j-code"]) local.drafts["j-code"] = prettyCode(state.joinCode);
+    add(join, el("h3", null, t("join_title")), textField("j-code", t("join_label"), { max: 12, hint: t("join_hint"), invalid: !!state.errors.join }), errorBox("join"));
     var jrow = el("div", "row"), jb = button("b-join", t("join_go"), "btn go", function () {
       if (!draft("j-code")) { state.errors.join = "bad_code"; state.scrollError = true; render(true); return; }
       var typed = draft("j-code");
@@ -1406,7 +1444,7 @@
     }
     var host = $("view");
     while (host.firstChild) host.removeChild(host.firstChild);
-    if (state.data && state.offline && !state.lost) { var off = el("p", "status", t("offline_note")); off.id = "offlineNote"; off.setAttribute("role", "status"); host.appendChild(off); }
+    if (state.data && state.offline && !state.lost) { var off = el("p", "status", t(state.offWhy === "server" ? "server_note" : "offline_note") + (state.offWhy === "server" && state.offDetail ? " [" + state.offDetail + "]" : "")); off.id = "offlineNote"; off.setAttribute("role", "status"); host.appendChild(off); }
     if (state.data && state.notes.reported) { var done = el("p", "status", t("reported_done")); done.id = "reportedNote"; done.setAttribute("role", "status"); host.appendChild(done); }
     host.appendChild(view);
     renderTabs();

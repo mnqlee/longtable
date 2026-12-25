@@ -34,7 +34,8 @@ var LTApi = (function () {
         }
         if (raw === true && res.ok) return res.blob();
         return res.json().then(function (data) {
-          if (!res.ok) return Promise.reject({ code: data && data.error && typeof data.error.code === "string" ? data.error.code : "server", status: res.status });
+          if (!res.ok) return Promise.reject({ code: data && data.error && typeof data.error.code === "string" ? data.error.code : "server", status: res.status,
+            detail: data && data.error && typeof data.error.detail === "string" ? data.error.detail.slice(0, 160) : "" });
           return data;
         }, function () { return Promise.reject({ code: "server", status: res.status }); });
       }, function () { window.clearTimeout(timer); return Promise.reject({ code: "network", status: 0 }); });

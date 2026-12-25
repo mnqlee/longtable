@@ -1,7 +1,7 @@
 // The Long Table: keeps the app's own files on the phone so it opens with a weak signal or none.
 // It asks the network first, so a new version always wins when there is a connection, and falls back to the kept copy.
 // It never touches the server's answers, photos or anything from another address.
-const CACHE = "longtable-shell-v3";
+const CACHE = "longtable-shell-v4";
 const SHELL = ["./", "index.html", "config.js", "world.js", "places.js", "core.js", "strings.js", "strings-ja.js", "api.js", "app.js",
   "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable.png", "apple-touch-icon.png",
   "young-serif-400.woff2", "atkinson-400.woff2", "atkinson-700.woff2", "fonts-license.txt"];
