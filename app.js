@@ -2,6 +2,8 @@
 // Words are in strings.js, places and questions in places.js, sun and clock arithmetic in core.js, the server calls in api.js.
 (function () {
   "use strict";
+  // Which copy of the app this is. Shown at the foot of Our table, so a family can tell that an update arrived.
+  var APP_VERSION = "2026-12-25.4";
   function $(id) { return document.getElementById(id); }
   function el(tag, className, text) {
     var n = document.createElement(tag);
@@ -46,7 +48,7 @@
   var state = {
     data: null, sig: "", view: "tonight", dirty: false, loading: false, offline: false,
     busy: {}, errors: {}, notes: {}, forms: {}, confirm: {}, photos: {}, photoBusy: {},
-    why: {}, offWhy: "", offDetail: "", invite: null, joinCode: "", keyShown: false, lost: false, move: null, arrived: {}, lit: {}, scrollTo: "", scrollError: false,
+    why: {}, folds: {}, top: {}, offWhy: "", offDetail: "", invite: null, joinCode: "", keyShown: false, lost: false, move: null, arrived: {}, lit: {}, scrollTo: "", scrollError: false,
     welcome: { lang: "", measures: "" }
   };
   var zone = LT.viewerZone() || "UTC";
@@ -205,10 +207,16 @@
   function photoImg(id, alt, className) {
     var img = el("img", className);
     img.alt = alt;
-    LTApi.photoUrl(id).then(function (url) { img.src = url; }, function () {
-      // no signal, or the photo is gone: a plate keeps its place as a plain plate, so the table does not lose a seat
-      if (/\bplate\b/.test(className || "") && img.parentNode) { var d = el("div", className + " plain"); d.setAttribute("role", "img"); d.setAttribute("aria-label", alt); img.parentNode.replaceChild(d, img); }
-      else img.hidden = true;
+    LTApi.photoUrl(id).then(function (url) { img.src = url; }, function (e) {
+      if (!img.parentNode) return;
+      // The photo is safe on the server but did not reach this device. Say so in its place, and let one tap ask again.
+      // (A photo that is truly gone, or the sample, just leaves a plain plate so the table does not lose a seat.)
+      var gone = !LTApi.live || (e && e.code === "not_found"), isPlate = /\bplate\b/.test(className || "");
+      if (gone && !isPlate) { img.hidden = true; return; }
+      var d = el(gone ? "div" : "button", (className ? className + " " : "") + (isPlate ? "plain" : "") + (gone ? "" : " unloaded"));
+      if (gone) { d.setAttribute("role", "img"); d.setAttribute("aria-label", alt); }
+      else { d.type = "button"; d.textContent = t("photo_unloaded"); d.setAttribute("aria-label", alt + ". " + t("photo_unloaded")); d.addEventListener("click", function () { render(true); }); }
+      img.parentNode.replaceChild(d, img);
     });
     return img;
   }
@@ -246,7 +254,7 @@
   function errorBox(key) {
     var p = el("p", "error", state.errors[key] ? errorText(state.errors[key]) : "");
     // whoever runs this copy can ask the server for a short reason while trying it out
-    if (state.errors[key] === "server" && state.why[key]) p.appendChild(el("span", "why", " [" + state.why[key] + "]"));
+    if (state.errors[key] && state.why[key]) p.appendChild(el("span", "why", " [" + state.why[key] + "]"));
     p.setAttribute("role", "alert");
     return p;
   }
@@ -357,6 +365,7 @@
   function go(view) {
     // settings a family started to change and did not save are dropped when they leave, so the screen always starts from what is true
     if (state.view === "our-table" && view !== "our-table") { delete state.forms.table; delete local.drafts["t-name"]; saveLocal(); }
+    if (view !== "our-table") state.folds = {};
     state.view = view; state.notes = {};
     try { if (window.location.hash !== "#" + view) window.location.hash = view; } catch (e) { /* the view still changes */ }
     render(true);
@@ -821,6 +830,8 @@
       if (d.reported) return false;
       if (d.theirs && !shown(d.id)) return true;
       if (giftsOf(d).some(function (g) { return g.incoming && !shown("g:" + g.id); })) return true;
+      // a finished dinner stays laid out for a day, but only the latest one with that family: the next dinner puts it away
+      if (state.data.dinners.some(function (x) { return x.link === d.link && x.created_at > d.created_at; })) return false;
       return now - (d.done_at || d.created_at) < 86400000;
     }
     return false;
@@ -895,11 +906,17 @@
     else if (LTApi.live && !framed && onIphone() && !standalone() && !local.homeAsk) {
       // Safari can clear a site it has not seen for a week. On the Home Screen the table is kept.
       var hs = el("div", "cover"), hrow = el("div", "row"); hs.id = "iosHome";
-      add(hrow, button("b-ios-home", t("ios_home_go"), "btn", function () { local.homeAsk = 1; saveLocal(); go("our-table"); state.scrollTo = "install"; render(true); }),
+      add(hrow, button("b-ios-home", t("ios_home_go"), "btn", function () { local.homeAsk = 1; saveLocal(); go("our-table"); state.folds.install = true; state.scrollTo = "install"; render(true); }),
         button("b-ios-later", t("key_keep_later"), "link", function () { local.homeAsk = 1; saveLocal(); render(true); }));
       add(hs, el("h4", null, t("ios_home_title")), el("p", "hint", t("ios_home_lead")), hrow); v.appendChild(hs);
     }
-    active.forEach(function (d) { seen[d.id] = 1; v.appendChild(dinnerCard(d, true)); });
+    // What needs this table comes first: a dinner still open, an answer or a gift not yet opened. A dinner that is finished and
+    // read is laid out below the way to start the next one. A card never jumps while it is being read: once shown at the top
+    // it stays there until the app is opened again.
+    var settled = function (d) { return d.state === "done" && !(d.theirs && !shown(d.id)) && !giftsOf(d).some(function (g) { return g.incoming && !shown("g:" + g.id); }); };
+    var atTop = function (d) { if (!settled(d)) state.top[d.id] = 1; return !!state.top[d.id]; };
+    var laid = active.filter(function (d) { return !atTop(d); });
+    active.forEach(function (d) { seen[d.id] = 1; if (atTop(d)) v.appendChild(dinnerCard(d, true)); });
     recent.forEach(function (d) { seen[d.id] = 1; });
     // a family cooked a recipe from an older dinner: show it here so it is not missed
     var news = data.gifts.filter(function (g) { return !seen[g.dinner] && g.cooked && ((!g.incoming && !g.cooked.reaction) || (Date.now() - g.cooked.at < 3 * 86400000)); });
@@ -909,6 +926,7 @@
       v.appendChild(nb);
     }
     var ready = data.links.filter(function (l) { return l.can_dine && l.other; });
+    var seats = data.links.filter(function (l) { return (l.can_dine || l.paced) && l.other; });
     if (!data.links.length) {
       // nobody across yet: there is still a question for this table's own dinner tonight
       var e = el("article", "card"); e.id = "solo";
@@ -917,15 +935,17 @@
       var row = el("div", "row"); row.appendChild(button("b-invite", t("tonight_invite"), "btn go wide", function () { go("tables"); }));
       if (LTApi.live) row.appendChild(button("b-have-invite", t("tonight_have_invite"), "link", function () { go("tables"); state.scrollTo = "joinBlock"; render(true); }));
       e.appendChild(row); v.appendChild(e);
-    } else if (ready.length) {
-      var b = el("div", "block"); b.appendChild(el("h3", null, t("tonight_sit_with")));
+    } else if (seats.length) {
+      var b = el("div", "block"); b.id = "nextDinner"; b.appendChild(el("h3", null, t(ready.length ? "tonight_sit_with" : "tonight_next")));
       var ul = el("ul", "seats");
-      ready.forEach(function (l) {
+      seats.forEach(function (l) {
         var li = el("li"), clock = clockThere(l.other.zone, true), row2 = el("div", "row");
         li.appendChild(el("h3", null, l.other.name));
         if (clock) li.appendChild(el("p", "quiet", thereLine(l.other, clock)));
         // the question is shown before anyone starts, so a family can pick its night for it
         if (typeof l.next_question === "number") li.appendChild(el("p", "quiet", t("next_question", { q: questionText(l.next_question) })));
+        // one dinner a day with each family: today's is done, so the next one waits for tomorrow
+        if (l.paced) { var pl = el("p", "note", t("paced_line", { name: l.other.name })); pl.id = "paced-" + l.id; add(li, pl, errorBox("s-" + l.id)); ul.appendChild(li); return; }
         add(row2, startButton(l, "start-")); add(li, errorBox("s-" + l.id), row2); ul.appendChild(li);
       });
       b.appendChild(ul); v.appendChild(b);
@@ -936,6 +956,7 @@
       else if (once.length) once.forEach(function (l) { var wk = el("div", "block"); add(wk, el("p", "note", t("waiting_keep", { name: l.other.name })), keepBlock(l, l.other.name)); v.appendChild(wk); });
       else if (!data.links.some(function (l) { return l.pending; })) v.appendChild(el("p", "note", t("nothing_waiting")));
     }
+    laid.forEach(function (d) { v.appendChild(dinnerCard(d, true)); });
     if (recent.length) {
       // finished dinners step back into one line each, so tonight stays at the top
       var rb = el("div", "block"); rb.appendChild(el("h3", null, t("tonight_recent")));
@@ -949,6 +970,10 @@
         det.addEventListener("toggle", function () { if (det.open) { state.forms["open-" + det.id] = true; if (!body.firstChild) body.appendChild(dinnerCard(d, true, true)); } else delete state.forms["open-" + det.id]; });
       });
       v.appendChild(rb);
+    }
+    if (data.dinners.some(function (d) { return d.state === "done"; })) {
+      var pastRow = el("div", "row"); pastRow.appendChild(button("b-all-past", t("tonight_all_past"), "link", function () { go("book"); }));
+      v.appendChild(pastRow);
     }
     return v;
   }
@@ -982,8 +1007,11 @@
       if (l.pending) { h.lastChild.textContent = t("tag_pending"); li.appendChild(pendingCard(l)); }
       else if (l.other && l.other.gone) li.appendChild(el("p", "note", t("dinner_gone")));
       if (clock && !l.pending) li.appendChild(el("p", "quiet", thereLine(l.other, clock)));
+      var together = data.dinners.filter(function (d) { return d.link === l.id && d.state === "done"; }).length;
+      if (together) li.appendChild(el("p", "quiet", together === 1 ? t("tables_together_one") : t("tables_together", { n: together })));
       li.appendChild(errorBox("s-" + l.id));
       if (l.can_dine) { var row = el("div", "row"); row.appendChild(startButton(l, "tstart-")); li.appendChild(row); }
+      else if (l.paced) li.appendChild(el("p", "note", t("paced_line", { name: name })));
       if (l.kind === "guest" && l.other && !l.pending && !l.other.gone) li.appendChild(keepBlock(l, name));
       // the two ways out sit apart from everything else, at the end
       if (state.confirm[key]) {
@@ -1044,11 +1072,23 @@
   // ---------- our book ----------
   function viewBook() {
     var v = el("div"), data = state.data;
-    add(v, el("h2", null, t("book_title")), el("p", "quiet", t("book_lead")));
+    v.appendChild(el("h2", null, t("book_title")));
     var done = data.dinners.filter(function (d) { return d.state === "done" || (d.state === "closed" && !!d.mine); }).sort(function (a, b) { return (b.done_at || b.created_at) - (a.done_at || a.created_at); });
     var finished = done.filter(function (d) { return d.state === "done"; }).length;
     if (!done.length) { v.appendChild(el("p", "note", t("book_empty"))); return v; }
     if (finished) v.appendChild(el("p", "note", finished === 1 ? t("book_one") : t("book_count", { n: finished })));
+    v.appendChild(el("p", "quiet", t("book_lead")));
+    var db = el("div", "stack"); db.id = "pastDinners"; db.appendChild(el("h3", "visually-hidden", t("book_dinners")));
+    done.forEach(function (d) {
+      var det = el("details", "entry"), sum = el("summary"), body = el("div");
+      det.id = "bd-" + d.id;
+      add(sum, el("b", null, questionText(d.question)), el("span", null, t("date_with", { date: dateText(d.done_at || d.created_at), name: nameOf(d.other) })));
+      add(det, sum, body); db.appendChild(det);
+      det.open = !!state.forms["open-" + det.id];
+      if (det.open) body.appendChild(dinnerCard(d, false, true));
+      det.addEventListener("toggle", function () { state.forms["open-" + det.id] = det.open; if (det.open && !body.firstChild) body.appendChild(dinnerCard(d, false, true)); });
+    });
+    v.appendChild(db);
     var places = reach();
     if (places.length) {
       var pt = el("div", "block"); pt.id = "reach";
@@ -1068,17 +1108,6 @@
       det.addEventListener("toggle", function () { if (det.open) { state.forms["open-" + det.id] = true; if (!body.firstChild) body.appendChild(giftBox(g, nameOf(d && d.other))); } else delete state.forms["open-" + det.id]; });
     });
     v.appendChild(rb);
-    var db = el("div", "block"); db.appendChild(el("h3", null, t("book_dinners")));
-    done.forEach(function (d, i) {
-      var det = el("details", "entry"), sum = el("summary"), body = el("div");
-      det.id = "bd-" + d.id;
-      add(sum, el("b", null, questionText(d.question)), el("span", null, t("date_with", { date: dateText(d.done_at || d.created_at), name: nameOf(d.other) })));
-      add(det, sum, body); db.appendChild(det);
-      det.open = state.forms["open-" + det.id] === undefined ? i === 0 : !!state.forms["open-" + det.id];
-      if (det.open) body.appendChild(dinnerCard(d, false, true));
-      det.addEventListener("toggle", function () { state.forms["open-" + det.id] = det.open; if (det.open && !body.firstChild) body.appendChild(dinnerCard(d, false, true)); });
-    });
-    v.appendChild(db);
     // printing comes last: the book is for reading first
     if (finished) {
       var pr = el("div", "block noprint"), prow = el("div", "row");
@@ -1323,21 +1352,22 @@
       krow.appendChild(button("b-key", state.keyShown ? t("key_hide") : t("key_show"), "link", function () { state.keyShown = !state.keyShown; render(true); }));
       k.appendChild(krow);
       if (state.keyShown) { var ta = el("textarea"); ta.readOnly = true; ta.value = LTApi.key(); ta.id = "f-key"; ta.setAttribute("aria-label", t("key_title")); k.appendChild(ta); }
+      v.appendChild(fold(k, "move", !!state.move || state.keyShown || !!state.errors.move || !!state.busy.move));
       // a lost phone, or a key that went somewhere it should not have
-      add(k, el("h4", null, t("signout_title")), el("p", "quiet", t("signout_lead")), errorBox("signout"));
+      k = el("div", "block"); k.id = "signout";
+      add(k, el("h3", null, t("signout_title")), el("p", "quiet", t("signout_lead")), errorBox("signout"));
       var srow = el("div", "row");
       if (!state.confirm.signout) srow.appendChild(button("b-signout", t("signout_go"), "btn", function () { state.confirm.signout = true; render(true); }));
       else add(srow, button("b-signout-yes", t("signout_yes"), "btn stop", function () { act("signout", function () { return LTApi.signOutOthers(); }, function () { delete state.confirm.signout; state.keyShown = false; state.move = null; state.notes.signout = true; local.keyAsk = 1; saveLocal(); }); }),
         button("b-signout-no", t("report_cancel"), "link", function () { delete state.confirm.signout; render(true); }));
       k.appendChild(srow);
       if (state.notes.signout) k.appendChild(el("p", "status", t("signout_done")));
-      v.appendChild(k);
+      v.appendChild(fold(k, "signout", !!state.confirm.signout || !!state.notes.signout || !!state.errors.signout || !!state.busy.signout));
     }
     var s = el("div", "block");
     add(s, el("h3", null, t("safety_title")), listOf("ul", [t("safety_1"), t("safety_2"), t("safety_3"), t("safety_4")]));
     s.lastChild.className = "quiet stack"; s.lastChild.style.paddingLeft = "1.25rem"; s.lastChild.style.marginTop = "0.5rem";
-    v.appendChild(s);
-    var nb = pushBlock(); if (nb) v.appendChild(nb);
+    var nb = pushBlock(); if (nb) v.appendChild(fold(nb, "notify", !!state.errors.push || !!state.busy.push));
     if (!standalone()) {
       var ins = el("div", "block"); ins.id = "install";
       add(ins, el("h3", null, t("install_title")), el("p", "quiet", t("install_lead")));
@@ -1350,10 +1380,12 @@
         ins.appendChild(irow);
       }
       if (LTApi.live) ins.appendChild(el("p", "hint", t("install_key_note")));
-      v.appendChild(ins);
+      v.appendChild(fold(ins, "install", state.scrollTo === "install"));
     }
-    var st = el("div", "block"); add(st, el("h3", null, t("stored_title")), el("p", "quiet", t("stored"))); v.appendChild(st);
-    var about = aboutBlock(); if (about) v.appendChild(about);
+    v.appendChild(fold(s, "safety"));
+    var st = el("div", "block"); add(st, el("h3", null, t("stored_title")), el("p", "quiet", t("stored"))); v.appendChild(fold(st, "stored"));
+    var about = aboutBlock(); if (about) v.appendChild(fold(about, "about"));
+    var tb = troubleBlock(); if (tb) v.appendChild(fold(tb, "trouble"));
     var d = el("div", "block");
     add(d, el("h3", null, LTApi.live ? t("delete_title") : t("sample_title")));
     if (LTApi.live) d.appendChild(el("p", "quiet", t("delete_lead")));
@@ -1362,8 +1394,44 @@
     if (!state.confirm.del) drow.appendChild(button(LTApi.live ? "b-delete" : "b-reset", LTApi.live ? t("delete_go") : t("sample_reset"), "btn", function () { state.confirm.del = true; render(true); }));
     else add(drow, button(LTApi.live ? "b-delete-yes" : "b-reset-yes", LTApi.live ? t("delete_confirm") : t("sample_reset_yes"), "btn stop", wipe),
       button("b-delete-no", LTApi.live ? t("delete_cancel") : t("report_cancel"), "link", function () { delete state.confirm.del; render(true); }));
-    add(d, drow); v.appendChild(d);
+    add(d, drow); v.appendChild(fold(d, "delete", !!state.confirm.del || !!state.errors["delete"] || !!state.busy["delete"]));
+    v.appendChild(el("p", "hint version", t("version_line", { v: APP_VERSION })));
     return v;
+  }
+  // A part of Our table that stays folded until it is wanted. A block built the usual way (a heading, then what goes under it)
+  // is turned into one: the heading becomes the line to tap. It opens by itself when something in it needs to be seen.
+  function fold(block, id, open) {
+    var det = el("details", "block fold"), sum = el("summary");
+    det.id = block.id || id;
+    sum.appendChild(block.firstChild); det.appendChild(sum);
+    while (block.firstChild) det.appendChild(block.firstChild);
+    det.open = !!open || !!state.folds[id];
+    det.addEventListener("toggle", function () { if (det.open) state.folds[id] = true; else delete state.folds[id]; });
+    return det;
+  }
+  function whenText(at) {
+    try { return new Date(at).toLocaleString(ui(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch (e) { return new Date(at).toISOString().slice(0, 16).replace("T", " "); }
+  }
+  // What failed on this device lately, in words plain enough to photograph and send. Only shown when there is something.
+  function troubleBlock() {
+    var list = LTApi.live ? LTApi.troubles() : [];
+    if (!list.length) return null;
+    var b = el("div", "block"), ul = el("ul", "trouble"), lines = [];
+    b.id = "trouble";
+    add(b, el("h3", null, t("trouble_title")), el("p", "quiet", t("trouble_lead")));
+    list.slice().reverse().forEach(function (x) {
+      var li = el("li"), what = str(x.how) + (x.status ? " (" + x.status + ")" : "") + (x.more ? ": " + str(x.more) : "");
+      add(li, el("b", null, whenText(x.at) + ", " + str(x.ask)), el("span", null, what)); ul.appendChild(li);
+      lines.push(new Date(x.at).toISOString() + " " + str(x.ask) + " | " + what);
+    });
+    b.appendChild(ul);
+    var row = el("div", "row");
+    add(row, button("b-trouble-copy", state.notes.troubleCopied ? t("invite_copied") : t("trouble_copy"), "btn", function () {
+      var text = "The Long Table " + APP_VERSION + "\n" + lines.join("\n");
+      try { window.navigator.clipboard.writeText(text).then(function () { state.notes.troubleCopied = true; render(true); }, function () { /* a picture of the list does as well */ }); } catch (e) { /* a picture of the list does as well */ }
+    }), button("b-trouble-clear", t("trouble_clear"), "link", function () { LTApi.clearTroubles(); delete state.folds.trouble; render(true); }));
+    b.appendChild(row);
+    return b;
   }
   function wipeLocal() {
     local.drafts = {}; local.revealed = {}; local.keyAsk = 0; saveLocal(); dropLast();

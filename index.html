@@ -154,6 +154,24 @@ textarea.tall { min-height: 11rem; }
 .error { margin-top: 0.875rem; padding: 0.75rem 0.875rem; border-left: 3px solid var(--stop); background: rgba(255, 156, 138, 0.09); border-radius: 0 8px 8px 0; }
 .error:empty, .status:empty { display: none; }
 .error .why { font-size: 0.875em; opacity: 0.8; overflow-wrap: anywhere; }
+/* Our table: the settings stay in view, and each other part is one line until it is tapped */
+.block.fold { margin-top: 0; padding-top: 0; }
+.row + .block.fold, .status + .block.fold, .field + .block.fold { margin-top: 1.75rem; }
+.block.fold > summary { list-style: none; cursor: pointer; position: relative; padding: 0.9375rem 2rem 0.9375rem 0; min-height: 3rem; }
+.block.fold > summary::-webkit-details-marker { display: none; }
+.block.fold > summary::after { content: ""; position: absolute; right: 0.375rem; top: 1.25rem; width: 0.5rem; height: 0.5rem; border-right: 2px solid var(--haze); border-bottom: 2px solid var(--haze); transform: rotate(45deg); }
+.block.fold[open] > summary::after { transform: rotate(225deg); top: 1.5rem; }
+.block.fold > summary h3 { font-size: 1.125rem; line-height: 1.25; }
+.block.fold > summary + * { margin-top: 0; }
+.block.fold[open] { padding-bottom: 1.25rem; }
+.version { margin-top: 1.5rem; }
+ul.trouble { list-style: none; padding: 0; margin-top: 0.5rem; }
+ul.trouble li { padding: 0.5rem 0; border-top: 1px dashed var(--weave); font-size: 0.875rem; }
+ul.trouble li b { display: block; font-weight: 700; }
+ul.trouble li span { color: var(--haze); overflow-wrap: anywhere; }
+/* a photo that is safe on the server but did not reach this device */
+button.unloaded { font: inherit; font-size: 0.8125rem; line-height: 1.3; color: var(--haze); background: transparent; border: 1px dashed var(--weave); border-radius: 12px; padding: 0.75rem 1rem; cursor: pointer; text-align: center; }
+button.plate.unloaded { color: #5B4A2A; border: 0; padding: 0 16%; display: flex; align-items: center; justify-content: center; }
 .status { margin-top: 0.875rem; margin-bottom: 1rem; color: var(--wheat); }
 .quietrow { margin-top: 1.25rem; padding-top: 0.5rem; border-top: 1px dashed var(--weave); display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

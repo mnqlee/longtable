@@ -16,29 +16,72 @@ var LTApi = (function () {
   if (!live) { try { if (window.localStorage.getItem("longtable.key") === "sample") { window.localStorage.removeItem("longtable.key"); window.localStorage.setItem(KEY, "sample"); } } catch (e) { /* nothing to move */ } }
   function refuse(code, status) { return Promise.reject({ code: code, status: status || 0 }); }
 
+  // ---------- what went wrong lately ----------
+  // A short list kept on this device only: when, what was asked for, and how it failed. Never a key, a name, a code or anything
+  // a family wrote. It is shown under Our table, so a family can send a picture of it to whoever runs this copy of the app.
+  var TROUBLE = "longtable.trouble", troubleList = null;
+  function troubles() {
+    if (troubleList) return troubleList;
+    try { troubleList = JSON.parse(window.localStorage.getItem(TROUBLE) || "[]"); } catch (e) { troubleList = []; }
+    if (!Array.isArray(troubleList)) troubleList = [];
+    return troubleList;
+  }
+  function plain(x, max) { return String(x === undefined || x === null ? "" : x).replace(/[^\x20-\x7E]/g, " ").replace(/[a-f0-9]{24,}|[A-Za-z0-9_-]{30,}/g, "*").slice(0, max); }
+  function trouble(method, path, how, status, more) {
+    try {
+      var list = troubles();
+      // ids in the address say which dinner or photo: the kind of thing asked for is enough
+      list.push({ at: Date.now(), ask: method + " " + plain(path.replace(/\/[a-f0-9]{32}/g, "/*"), 40), how: plain(how, 24), status: status | 0, more: plain(more, 140) });
+      while (list.length > 12) list.shift();
+      window.localStorage.setItem(TROUBLE, JSON.stringify(list));
+    } catch (e) { /* not kept */ }
+  }
+
   // ---------- the real server ----------
-  function call(method, path, body, raw) {
+  // raw: undefined for an ordinary answer, "sync" for the table (which may be answered "nothing changed"), true for a photo.
+  function call(method, path, body, raw, opts) {
+    opts = opts || {};
     var headers = {}, key = getKey();
     if (key) headers.authorization = "Bearer " + key;
     if (body !== undefined) headers["content-type"] = "application/json";
-    var ctl = window.AbortController ? new AbortController() : null;
-    var timer = window.setTimeout(function () { if (ctl) ctl.abort(); }, 45000);
-    if (raw === "sync" && lastSync && lastSync.key === key) headers["if-none-match"] = lastSync.tag;
-    return window.fetch(BASE + "/v1" + path, { method: method, headers: headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined, cache: raw === true ? "default" : "no-store" })
+    var ctl = window.AbortController ? new AbortController() : null, timedOut = false;
+    var timer = window.setTimeout(function () { timedOut = true; if (ctl) ctl.abort(); }, 45000);
+    var tagged = raw === "sync" && !opts.whole && !!lastSync && lastSync.key === key;
+    if (tagged) headers["if-none-match"] = lastSync.tag;
+    var failed = function (code, status, how, more, detail) {
+      window.clearTimeout(timer);
+      if (how) trouble(method, path, how, status, more);
+      return Promise.reject({ code: code, status: status || 0, detail: detail || "", tagged: tagged });
+    };
+    return window.fetch(BASE + "/v1" + path, { method: method, headers: headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined, cache: raw === true ? (opts.fresh ? "reload" : "default") : "no-store" })
       .then(function (res) {
-        window.clearTimeout(timer);
-        if (raw === "sync") {
-          // nothing changed since last time: the server says so in one line and the table we already hold is still right
-          if (res.status === 304 && lastSync && lastSync.key === key) return JSON.parse(lastSync.text);
-          if (res.ok) return res.text().then(function (text) { var data = JSON.parse(text), tag = res.headers.get("etag"); lastSync = tag ? { key: key, tag: tag, text: text } : null; return data; }, function () { return Promise.reject({ code: "server", status: res.status }); });
-        }
-        if (raw === true && res.ok) return res.blob();
-        return res.json().then(function (data) {
-          if (!res.ok) return Promise.reject({ code: data && data.error && typeof data.error.code === "string" ? data.error.code : "server", status: res.status,
-            detail: data && data.error && typeof data.error.detail === "string" ? data.error.detail.slice(0, 160) : "" });
-          return data;
-        }, function () { return Promise.reject({ code: "server", status: res.status }); });
-      }, function () { window.clearTimeout(timer); return Promise.reject({ code: "network", status: 0 }); });
+        // nothing changed since last time: the server says so in one line and the table we already hold is still right
+        if (tagged && res.status === 304) { window.clearTimeout(timer); return JSON.parse(lastSync.text); }
+        if (raw === true && res.ok) return res.blob().then(function (blob) {
+          window.clearTimeout(timer);
+          if (!blob || !blob.size) return failed("server", res.status, "empty photo", "type " + (blob ? blob.type : "none"));
+          return blob;
+        }, function (e) { return failed("server", res.status, "photo not read", (e && e.name) + ": " + (e && e.message)); });
+        return res.text().then(function (text) {
+          window.clearTimeout(timer);
+          var data = null, readable = true;
+          try { data = JSON.parse(text); } catch (e) { readable = false; }
+          if (res.ok && raw === "sync") {
+            // some browsers hand "nothing changed" over as an empty answer instead of saying so
+            if (!readable && tagged && !text) return JSON.parse(lastSync.text);
+            if (!readable) return failed("server", res.status, "unreadable", (res.headers.get("content-type") || "no type") + ", " + text.length + " characters: " + text.slice(0, 60));
+            var tag = res.headers.get("etag"); lastSync = tag ? { key: key, tag: tag, text: text } : null;
+            return data;
+          }
+          if (!readable) return failed("server", res.status, "unreadable", (res.headers.get("content-type") || "no type") + ", " + text.length + " characters: " + text.slice(0, 60));
+          if (res.ok) return data;
+          var err = data && data.error, code = err && typeof err.code === "string" ? err.code : "server", detail = err && typeof err.detail === "string" ? err.detail.slice(0, 160) : "";
+          // an ordinary no (a wrong code, a photo with someone in it) is not trouble. A server that failed, or was too busy, is.
+          return failed(code, res.status, res.status >= 500 || res.status === 429 || code === "server" ? "refused " + code : "", detail, detail);
+        }, function (e) { return failed("server", res.status, "answer not read", (e && e.name) + ": " + (e && e.message)); });
+      }, function (e) {
+        return failed("network", 0, timedOut ? "no answer in 45 s" : "no answer", (e && e.name) + ": " + (e && e.message) + (window.navigator.onLine === false ? " (device says it is offline)" : ""));
+      });
   }
   var photoUrls = Object.create(null), photoWaits = Object.create(null), lastSync = null;
   var liveApi = {
@@ -47,7 +90,16 @@ var LTApi = (function () {
     useKey: function (k) { if (getKey() && getKey() !== k) return refuse("has_table", 409); var old = getKey(); setKey(k); return call("GET", "/sync").then(function (s) { return s; }, function (e) { if (old) setKey(old); else clearKey(); return Promise.reject(e); }); },
     confirm: function (link) { return call("POST", "/links/" + link + "/confirm", {}); },
     signOutOthers: function () { return call("POST", "/me/keys/reset", {}).then(function (r) { setKey(r.key); lastSync = null; return r; }); },
-    sync: function () { return call("GET", "/sync", undefined, "sync"); },
+    // If the short question ("anything new since last time?") goes wrong in any way, the whole table is asked for once, plainly.
+    sync: function () {
+      return call("GET", "/sync", undefined, "sync").then(null, function (e) {
+        if (!e || !e.tagged || e.code === "no_table") return Promise.reject(e);
+        lastSync = null;
+        return call("GET", "/sync", undefined, "sync", { whole: true });
+      });
+    },
+    troubles: function () { return troubles().slice(); },
+    clearTroubles: function () { troubleList = []; try { window.localStorage.removeItem(TROUBLE); } catch (e) { /* nothing kept */ } },
     moveCode: function () { return call("POST", "/me/transfer", {}); },
     pushOn: function (endpoint) { return call("POST", "/push", { endpoint: endpoint }); },
     pushOff: function (endpoint) { return call("DELETE", "/push", { endpoint: endpoint }); },
@@ -69,7 +121,11 @@ var LTApi = (function () {
     photoUrl: function (id) {
       if (photoUrls[id]) return Promise.resolve(photoUrls[id]);
       // one request per photo however many places ask for it at once
-      if (!photoWaits[id]) photoWaits[id] = call("GET", "/photos/" + id, undefined, true).then(function (blob) { delete photoWaits[id]; photoUrls[id] = window.URL.createObjectURL(blob); return photoUrls[id]; }, function (e) { delete photoWaits[id]; return Promise.reject(e); });
+      // A photo that does not arrive is asked for once more, around anything the browser kept from the first try.
+      if (!photoWaits[id]) photoWaits[id] = call("GET", "/photos/" + id, undefined, true).then(null, function (e) {
+        if (e && (e.code === "not_found" || e.code === "no_table")) return Promise.reject(e);
+        return new Promise(function (go) { window.setTimeout(go, 1200); }).then(function () { return call("GET", "/photos/" + id, undefined, true, { fresh: true }); });
+      }).then(function (blob) { delete photoWaits[id]; photoUrls[id] = window.URL.createObjectURL(blob); return photoUrls[id]; }, function (e) { delete photoWaits[id]; return Promise.reject(e); });
       return photoWaits[id];
     }
   };
@@ -353,6 +409,8 @@ var LTApi = (function () {
     confirm: function () { return refuse("sample", 400); },
     signOutOthers: function () { return refuse("sample", 400); },
     moveCode: function () { return refuse("sample", 400); },
+    troubles: function () { return []; },
+    clearTroubles: function () { /* the sample has no server to have trouble with */ },
     pushOn: function () { return refuse("sample", 400); },
     pushOff: function () { return refuse("sample", 400); },
     claim: function () { return refuse("sample", 400); },

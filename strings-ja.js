@@ -1,6 +1,18 @@
 // The Long Table in Japanese: every screen text and all 42 questions.
 // A new language is one file like this: the same keys as STRINGS.en in strings.js, and 42 questions in the same order as places.js.
 STRINGS.ja = {
+  e_too_soon: "今日はこの家族との夕食をすませました。次の夕食は明日から始められます。",
+  tonight_next: "次の夕食",
+  paced_line: "今日は{name}との夕食をすませました。次の夕食は明日から始められます。",
+  version_line: "アプリのバージョン {v}",
+  trouble_clear: "一覧を消す",
+  trouble_copy: "一覧をコピー",
+  trouble_lead: "この端末で最近うまくいかなかったことの記録です。名前や鍵、書いた内容は含まれません。不具合が続くときは、この一覧の写真を、このアプリを運営している人に送ってください。",
+  trouble_title: "不具合の記録",
+  tables_together: "これまでにいっしょにした夕食：{n}回",
+  tables_together_one: "これまでにいっしょにした夕食：1回",
+  tonight_all_past: "これまでの夕食をすべて見る",
+  photo_unloaded: "写真を読み込めませんでした。タップでもう一度。",
   tonight_have_invite: "ほかの家族から招待コードが届いている",
   server_note: "「長い食卓」が今は応答していません。これは、この端末が最後に見た内容です。くり返し試します。",
   join_hint: "届いた8文字の英数字を入力してください。そのあと、相手の家族に「はい」と答えてもらいます。",
@@ -58,7 +70,7 @@ STRINGS.ja = {
   brand: "長い食卓",
   thesis: "ひと皿ずつ、ひと晩ずつ。",
   sample_banner: "お試しモードです。架空の家族が返事をします。この端末の外には何も送られません。",
-  nav_tonight: "今夜", nav_tables: "家族", nav_book: "わが家の本", nav_table: "わが家",
+  nav_tonight: "今夜", nav_tables: "家族", nav_book: "これまで", nav_table: "わが家",
   map_label: "昼と夜、そして今どこが夕食どきかを示す、点で描いた世界地図。",
   now_dinner: "いま{places}は夕食の時間です。",
   now_fallback: "いまこの瞬間も、どこかで家族が食卓についています。",
@@ -179,8 +191,8 @@ STRINGS.ja = {
   joined: "{name} の向かいの席につきました。",
 
   // book
-  book_title: "わが家の本",
-  book_lead: "すべての夕食と贈りものを、順番どおりに。ほかの家族が書いたものは、その食卓がある間だけここに残ります。ときどき本を印刷するか、保存しておきましょう。",
+  book_title: "これまでの夕食",
+  book_lead: "新しい順に並んでいます。タップすると開きます。",
   book_empty: "あなたの本は、最初の夕食から始まります。",
   book_dinners: "夕食", book_gifts: "もらったもの", book_given: "贈ったもの",
   book_with: "{name} といっしょに", book_print: "印刷、またはPDFで保存", book_print_note: "何も起こらないときは、このアプリをブラウザで開いて印刷してください。",
@@ -316,7 +328,7 @@ STRINGS.ja = {
     tonight_recent: "今週の夕食",
     now_table: "{name} はいま {time}。{moment}",
     book_print_title: "本を印刷する",
-    book_print_lead: "表紙、食卓がつながった場所の地図、順番に並んだ夕食、そしてレシピ。いつでも印刷できます。一年たったら、家族の一冊としてどうぞ。",
+    book_print_lead: "表紙、食卓がつながった場所の地図、順番に並んだ夕食、そしてレシピ。いつでも印刷できます。一年たったら、家族の一冊としてどうぞ。ほかの家族が書いたものは、その食卓がある間だけここに残ります。ときどき印刷するか、保存しておきましょう。",
     name_hint: "この名前はほかの家族に見えます。変更できるのは30日に一度です。",
     name_wait_hint: "最近、名前を変更しました。次に変更できるのは、その30日後です。",
     zone_differs: "この端末は{here}にあります。食卓の時計は{there}に合わせてあります。",
